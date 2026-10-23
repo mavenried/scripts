@@ -1,16 +1,60 @@
 #!/usr/bin/env python3
-"""Song metadata utilities. Usage: song <diff|match|rename>
+"""Song utilities. Usage: song <diff|match|rename|sample-rates|replace-meta>
 
-Each subcommand reads a list of file paths from stdin (one per line).
+The diff, match, and rename subcommands read file paths from stdin (one per line).
 """
 
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from pathlib import Path
 
 from mutagen.easyid3 import EasyID3
 from mutagen.mp3 import MP3
+
+COLORS = {
+    "cyan": "\033[1;36m", "green": "\033[1;32m",
+    "yellow": "\033[1;33m", "red": "\033[1;31m",
+    "blue": "\033[1;34m", "bold": "\033[1m", "reset": "\033[0m",
+}
+
+
+def styled(text, color, stream=None):
+    stream = stream or sys.stdout
+    if stream.isatty() and "NO_COLOR" not in os.environ:
+        return f"{COLORS[color]}{text}{COLORS['reset']}"
+    return str(text)
+
+
+def emit(text, color="cyan", file=None):
+    file = file or sys.stdout
+    print(styled(text, color, file), file=file)
+
+
+def print_help():
+    sections = [
+        ("Usage", "song <COMMAND> [ARGS...]"),
+        ("Commands", ""),
+        ("  unique-metadata", "Read file paths from stdin; print paths whose MP3 title, artist, and album combination occurs once. Alias: diff."),
+        ("  matching-metadata", "Read file paths from stdin; show groups with matching title, artist, and album metadata but different filenames. Alias: match."),
+        ("  rename", "Read file paths from stdin; rename each MP3 to '<artists> - <title>.mp3' using its tags."),
+        ("  sample-rates [PATH]", "Show a file's audio sample rate, or count sample rates recursively in a directory. Defaults to the current directory. Requires ffprobe."),
+        ("  replace-meta AUDIO_SOURCE TAGS_SOURCE", "Use audio from AUDIO_SOURCE and tags/artwork from TAGS_SOURCE, replacing TAGS_SOURCE after successful conversion. Requires ffmpeg."),
+        ("Input", "unique-metadata, matching-metadata, and rename accept one path per line on stdin. Other commands take paths as arguments."),
+        ("Examples", "find Music -type f -name '*.mp3' | song unique-metadata\nfind Music -type f -name '*.mp3' | song matching-metadata\nfind Music -type f -name '*.mp3' | song rename\nsong sample-rates Music\nsong replace-meta new-audio.mp3 tagged-version.mp3"),
+    ]
+    emit("Song metadata and audio utilities", "bold")
+    print()
+    for title, body in sections:
+        emit(title, "green")
+        if body:
+            emit(body, "cyan")
+    print()
 
 
 def get_metadata(path):
@@ -36,7 +80,7 @@ def cmd_diff(args):
 
     for files in metadata_map.values():
         if len(files) == 1:
-            print(files[0])
+            emit(files[0], "cyan")
 
 
 def cmd_match(args):
@@ -53,9 +97,9 @@ def cmd_match(args):
         if len(files) > 1:
             filenames = {Path(f).name for f in files}
             if len(filenames) > 1:
-                print("Matching song with different filenames:")
+                emit("Matching song with different filenames:", "yellow")
                 for f in files:
-                    print(f)
+                    emit(f, "cyan")
                 print()
 
 
@@ -82,7 +126,7 @@ def cmd_rename(args):
 
         title, artist_str = get_title_artist(file_path)
         if not title or not artist_str:
-            print(f"Skipping {file_path}: missing metadata")
+            emit(f"Skipping {file_path}: missing metadata", "yellow")
             continue
 
         artists = [a.strip() for a in re.split(r'[/;]', artist_str)]
@@ -93,26 +137,132 @@ def cmd_rename(args):
         new_path = old_path.with_name(new_name)
 
         if new_path.exists():
-            print(f"Skipping {file_path}: target {new_path} already exists")
+            emit(f"Skipping {file_path}: target {new_path} already exists", "yellow")
             continue
 
         old_path.rename(new_path)
-        print(f"Renamed: {old_path} -> {new_path}")
+        emit(f"Renamed: {old_path} -> {new_path}", "green")
+
+
+def cmd_sample_rates(args):
+    """Show one file's sample rate or count rates recursively in a directory."""
+    if len(args) > 1:
+        emit("Usage: song sample-rates [FILE_OR_DIRECTORY]", "yellow", sys.stderr)
+        return 2
+    if shutil.which("ffprobe") is None:
+        emit("Error: ffprobe is required but was not found.", "red", sys.stderr)
+        return 127
+
+    target = Path(args[0] if args else ".")
+
+    def sample_rate(path):
+        try:
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=sample_rate", "-of",
+                 "default=noprint_wrappers=1:nokey=1", str(path)],
+                check=False, capture_output=True, text=True,
+            )
+            value = result.stdout.strip()
+            return int(value) if result.returncode == 0 and value.isdigit() else None
+        except OSError:
+            return None
+
+    if target.is_file():
+        if not os.access(target, os.R_OK):
+            emit(f"Error: not a readable file: {target}", "red", sys.stderr)
+            return 1
+        rate = sample_rate(target)
+        if rate is None:
+            emit(f"Error: no readable audio stream found in {target}", "red", sys.stderr)
+            return 1
+        emit(f"{target}: {rate} Hz", "cyan")
+        return 0
+    if not target.is_dir() or not os.access(target, os.R_OK):
+        emit(f"Error: not a readable file or directory: {target}", "red", sys.stderr)
+        return 1
+
+    emit(f"Scanning {target} for audio files...", "blue", sys.stderr)
+    paths = (p for p in target.rglob("*") if p.is_file())
+    workers = max(1, (os.cpu_count() or 1) - 2)
+    counts = defaultdict(int)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for rate in pool.map(sample_rate, paths):
+            if rate is not None:
+                counts[rate] += 1
+    if not counts:
+        emit(f"No readable audio files found in {target}.", "yellow")
+        return 0
+    for rate, count in sorted(counts.items()):
+        emit(f"{rate} Hz: {count} songs", "cyan")
+    emit("Sample rate count complete.", "green", sys.stderr)
+    return 0
+
+
+def cmd_replace_meta(args):
+    """Replace destination audio while retaining its tags and artwork."""
+    if len(args) != 2:
+        emit("Usage: song replace-meta AUDIO_SOURCE TAGS_AND_ARTWORK_SOURCE", "yellow", sys.stderr)
+        return 2
+    audio_source, metadata_source = map(Path, args)
+    if not audio_source.is_file() or not os.access(audio_source, os.R_OK):
+        emit(f"Error: audio source is not a readable file: {audio_source}", "red", sys.stderr)
+        return 1
+    if not metadata_source.is_file() or not os.access(metadata_source, os.R_OK):
+        emit(f"Error: tags/artwork source is not a readable file: {metadata_source}", "red", sys.stderr)
+        return 1
+    if shutil.which("ffmpeg") is None:
+        emit("Error: ffmpeg is required but was not found.", "red", sys.stderr)
+        return 127
+
+    temp_dir = None
+    try:
+        temp_dir = tempfile.mkdtemp(prefix=".song-replace-meta.", dir=str(metadata_source.parent))
+        result_path = Path(temp_dir) / "result.mp3"
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+             "-i", str(audio_source), "-i", str(metadata_source),
+             "-map", "0:a", "-map", "1:v?", "-map_metadata", "1",
+             "-c:a", "copy", "-c:v", "copy", "-id3v2_version", "3", str(result_path)],
+            check=False,
+        )
+        if result.returncode:
+            emit("Error: ffmpeg could not build the replacement file. The original destination was left unchanged.", "red", sys.stderr)
+            return 1
+        os.replace(result_path, metadata_source)
+        emit(f"Done: updated {metadata_source}", "green", sys.stderr)
+        return 0
+    except OSError as exc:
+        emit(f"Error: {exc}", "red", sys.stderr)
+        return 1
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 SUBCOMMANDS = {
+    "unique-metadata": cmd_diff,
+    "matching-metadata": cmd_match,
     "diff": cmd_diff,
     "match": cmd_match,
     "rename": cmd_rename,
+    "sample-rates": cmd_sample_rates,
+    "replace-meta": cmd_replace_meta,
 }
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
-        print(f"Usage: song <{'|'.join(SUBCOMMANDS)}>")
-        sys.exit(1)
+    if len(sys.argv) < 2 or sys.argv[1] in {"-h", "--help", "help"}:
+        print_help()
+        return
+    if sys.argv[1] not in SUBCOMMANDS:
+        emit(f"Unknown command: {sys.argv[1]}", "red", sys.stderr)
+        print_help()
+        sys.exit(2)
 
-    SUBCOMMANDS[sys.argv[1]](sys.argv[2:])
+    result = SUBCOMMANDS[sys.argv[1]](sys.argv[2:])
+    if isinstance(result, int):
+        sys.exit(result)
 
 
 if __name__ == "__main__":

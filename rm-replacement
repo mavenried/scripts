@@ -18,6 +18,7 @@ usage() {
 force=0
 empty=0
 list=0
+restore=0
 files=()
 
 while (( $# )); do
@@ -35,13 +36,15 @@ while (( $# )); do
       empty=1
       shift
       ;;
+    -r | --restore)
+      restore=1
+      shift
+      ;;
     -l|--list)
       list=1
       shift
       ;;
     -*)
-      # Accept common rm option bundles, while leaving unsupported options
-      # for trash-put to diagnose.
       if [[ "$1" == -*f* && "$1" != --* ]]; then
         force=1
         option=${1//f/}
@@ -60,14 +63,15 @@ while (( $# )); do
   esac
 done
 
-if (( empty || list )); then
+if (( empty || list || restore)); then
   if (( ${#files} )); then
-    print -u2 "rm-replacement: -e and -l cannot be used with file arguments"
+    print -u2 "rm-replacement: -e, -r and -l cannot be used with file arguments"
     usage
     exit 2
   fi
   command_name=trash-empty
   (( list )) && command_name=trash-list
+  (( restore )) && command_name=trash-restore
   if ! (( $+commands[$command_name] )); then
     print -u2 "rm-replacement: $command_name is required (install trash-cli)"
     exit 127
@@ -106,9 +110,9 @@ else
 fi
 
 if (( count > 100 )); then
-  print -P "\e[33m$count files deleted.\e[0m"
+  print -P "\e[33m$count files trashed.\e[0m"
 else
   for file in "${trashed[@]}"; do
-    print -P "\e[33mDeleted: $file\e[0m"
+    print -P "\e[33mTrashed: $file\e[0m"
   done
 fi
