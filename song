@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Song utilities. Usage: song <diff|match|rename|sample-rates|replace-meta>
-
-The diff, match, and rename subcommands read file paths from stdin (one per line).
-"""
+"""Song utilities. All input files and scan directories are passed as arguments."""
 
 import os
 import re
@@ -40,13 +37,14 @@ def print_help():
     sections = [
         ("Usage", "song <COMMAND> [ARGS...]"),
         ("Commands", ""),
-        ("  unique-metadata", "Read file paths from stdin; print paths whose MP3 title, artist, and album combination occurs once. Alias: diff."),
-        ("  matching-metadata", "Read file paths from stdin; show groups with matching title, artist, and album metadata but different filenames. Alias: match."),
-        ("  rename", "Read file paths from stdin; rename each MP3 to '<artists> - <title>.mp3' using its tags."),
-        ("  sample-rates [PATH]", "Show a file's audio sample rate, or count sample rates recursively in a directory. Defaults to the current directory. Requires ffprobe."),
+        ("  unique-metadata PATH...", "Print MP3s whose title, artist, and album combination occurs once. Alias: diff."),
+        ("  matching-metadata PATH...", "Show groups with matching metadata but different filenames. Alias: match."),
+        ("  rename PATH...", "Rename MP3s to '<artists> - <title>.mp3' using their tags."),
+        ("  fix-album-artist PATH...", "Fill missing Album Artist tags from the primary artist credit."),
+        ("  sample-rates PATH...", "Show sample rates for files, or count rates recursively in directories. Requires ffprobe."),
         ("  replace-meta AUDIO_SOURCE TAGS_SOURCE", "Use audio from AUDIO_SOURCE and tags/artwork from TAGS_SOURCE, replacing TAGS_SOURCE after successful conversion. Requires ffmpeg."),
-        ("Input", "unique-metadata, matching-metadata, and rename accept one path per line on stdin. Other commands take paths as arguments."),
-        ("Examples", "find Music -type f -name '*.mp3' | song unique-metadata\nfind Music -type f -name '*.mp3' | song matching-metadata\nfind Music -type f -name '*.mp3' | song rename\nsong sample-rates Music\nsong replace-meta new-audio.mp3 tagged-version.mp3"),
+        ("  download URL [OUTPUT_DIRECTORY]", "Download a YouTube Music track or playlist as tagged MP3s. Requires yt-dlp and ffmpeg."),
+        ("Examples", "song unique-metadata Music\nsong matching-metadata Music/song.mp3 Other\nsong rename Music\nsong sample-rates Music\nsong replace-meta new-audio.mp3 tagged-version.mp3\nsong download 'https://music.youtube.com/watch?v=…' Music"),
     ]
     emit("Song metadata and audio utilities", "bold")
     print()
@@ -68,9 +66,40 @@ def get_metadata(path):
         return None
 
 
+def collect_mp3_paths(args):
+    """Expand explicit files and directories into a stable list of MP3 paths."""
+    if not args:
+        emit("Error: provide at least one file or directory.", "yellow", sys.stderr)
+        return None
+    paths = []
+    seen = set()
+    for raw in args:
+        target = Path(raw)
+        if not target.exists():
+            emit(f"Error: path does not exist: {target}", "red", sys.stderr)
+            return None
+        if target.is_file():
+            candidates = [target]
+        elif target.is_dir():
+            candidates = sorted(target.rglob("*"))
+        else:
+            emit(f"Error: not a file or directory: {target}", "red", sys.stderr)
+            return None
+        for path in candidates:
+            if path.is_file() and path.suffix.lower() == ".mp3":
+                key = str(path.resolve())
+                if key not in seen:
+                    seen.add(key)
+                    paths.append(path)
+    return paths
+
+
 def cmd_diff(args):
     """Print only songs whose metadata has no duplicates."""
-    file_list = [line.strip() for line in sys.stdin if line.strip()]
+    file_list = collect_mp3_paths(args)
+    if file_list is None:
+        return 2
+    emit(f"Checking metadata for {len(file_list)} song(s)...", "blue", sys.stderr)
     metadata_map = defaultdict(list)
 
     for file_path in file_list:
@@ -81,11 +110,15 @@ def cmd_diff(args):
     for files in metadata_map.values():
         if len(files) == 1:
             emit(files[0], "cyan")
+    emit("Metadata check complete.", "green", sys.stderr)
 
 
 def cmd_match(args):
     """Print groups of songs with matching metadata but different filenames."""
-    file_list = [line.strip() for line in sys.stdin if line.strip()]
+    file_list = collect_mp3_paths(args)
+    if file_list is None:
+        return 2
+    emit(f"Looking for matching metadata in {len(file_list)} song(s)...", "blue", sys.stderr)
     metadata_map = defaultdict(list)
 
     for file_path in file_list:
@@ -101,6 +134,7 @@ def cmd_match(args):
                 for f in files:
                     emit(f, "cyan")
                 print()
+    emit("Match check complete.", "green", sys.stderr)
 
 
 def clean_filename(s):
@@ -119,10 +153,11 @@ def get_title_artist(path):
 
 def cmd_rename(args):
     """Rename files to '<artists> - <title>.mp3' based on their metadata."""
-    for line in sys.stdin:
-        file_path = line.strip()
-        if not file_path:
-            continue
+    file_list = collect_mp3_paths(args)
+    if file_list is None:
+        return 2
+    emit(f"Renaming {len(file_list)} song(s)...", "blue", sys.stderr)
+    for file_path in file_list:
 
         title, artist_str = get_title_artist(file_path)
         if not title or not artist_str:
@@ -142,18 +177,19 @@ def cmd_rename(args):
 
         old_path.rename(new_path)
         emit(f"Renamed: {old_path} -> {new_path}", "green")
+    emit("Rename complete.", "green", sys.stderr)
 
 
 def cmd_sample_rates(args):
     """Show one file's sample rate or count rates recursively in a directory."""
-    if len(args) > 1:
-        emit("Usage: song sample-rates [FILE_OR_DIRECTORY]", "yellow", sys.stderr)
+    if not args:
+        emit("Usage: song sample-rates FILE_OR_DIRECTORY...", "yellow", sys.stderr)
         return 2
     if shutil.which("ffprobe") is None:
         emit("Error: ffprobe is required but was not found.", "red", sys.stderr)
         return 127
 
-    target = Path(args[0] if args else ".")
+    targets = [Path(arg) for arg in args]
 
     def sample_rate(path):
         try:
@@ -168,7 +204,8 @@ def cmd_sample_rates(args):
         except OSError:
             return None
 
-    if target.is_file():
+    if len(targets) == 1 and targets[0].is_file():
+        target = targets[0]
         if not os.access(target, os.R_OK):
             emit(f"Error: not a readable file: {target}", "red", sys.stderr)
             return 1
@@ -178,12 +215,12 @@ def cmd_sample_rates(args):
             return 1
         emit(f"{target}: {rate} Hz", "cyan")
         return 0
-    if not target.is_dir() or not os.access(target, os.R_OK):
-        emit(f"Error: not a readable file or directory: {target}", "red", sys.stderr)
-        return 1
-
-    emit(f"Scanning {target} for audio files...", "blue", sys.stderr)
-    paths = (p for p in target.rglob("*") if p.is_file())
+    for target in targets:
+        if not target.exists() or not (target.is_file() or target.is_dir()) or not os.access(target, os.R_OK):
+            emit(f"Error: not a readable file or directory: {target}", "red", sys.stderr)
+            return 1
+    emit(f"Scanning {', '.join(map(str, targets))} for audio files...", "blue", sys.stderr)
+    paths = (p for target in targets for p in ([target] if target.is_file() else target.rglob("*")) if p.is_file())
     workers = max(1, (os.cpu_count() or 1) - 2)
     counts = defaultdict(int)
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -191,12 +228,104 @@ def cmd_sample_rates(args):
             if rate is not None:
                 counts[rate] += 1
     if not counts:
-        emit(f"No readable audio files found in {target}.", "yellow")
+        emit("No readable audio files found.", "yellow")
         return 0
     for rate, count in sorted(counts.items()):
         emit(f"{rate} Hz: {count} songs", "cyan")
     emit("Sample rate count complete.", "green", sys.stderr)
     return 0
+
+
+def ensure_album_artist(path):
+    """Fill a missing Album Artist tag from the primary credited artist."""
+    try:
+        audio = MP3(path, ID3=EasyID3)
+        if audio.get("albumartist"):
+            return False
+        artists = audio.get("artist", [])
+        if not artists:
+            return False
+        # YouTube Music commonly writes guest credits as "Lead, Guest".
+        # Use the first credit as the release artist when no album artist was
+        # supplied by the source metadata.
+        album_artist = re.split(
+            r"\s*,\s*|\s+(?:feat(?:uring)?\.?|ft\.?)\s+",
+            artists[0], maxsplit=1, flags=re.IGNORECASE,
+        )[0].strip()
+        if album_artist:
+            audio["albumartist"] = [album_artist]
+            audio.save(v2_version=3)
+            return True
+    except Exception as exc:
+        emit(f"Warning: could not set Album Artist for {path}: {exc}", "yellow", sys.stderr)
+    return False
+
+
+def cmd_fix_album_artist(args):
+    """Fill missing Album Artist tags on existing MP3s."""
+    paths = collect_mp3_paths(args)
+    if paths is None:
+        return 2
+    fixed = sum(ensure_album_artist(path) for path in paths)
+    emit(f"Added Album Artist to {fixed} of {len(paths)} MP3 file(s).", "green")
+    return 0
+
+
+def cmd_download(args):
+    """Download a track or playlist as tagged MP3 files."""
+    if len(args) not in (1, 2):
+        emit("Usage: song download URL [OUTPUT_DIRECTORY]", "yellow", sys.stderr)
+        return 2
+    if shutil.which("yt-dlp") is None or shutil.which("ffmpeg") is None:
+        emit("Error: both yt-dlp and ffmpeg are required.", "red", sys.stderr)
+        return 127
+    url = args[0]
+    output_dir = Path(args[1] if len(args) == 2 else ".")
+    if not output_dir.exists() or not output_dir.is_dir() or not os.access(output_dir, os.W_OK):
+        emit(f"Error: output directory is not writable: {output_dir}", "red", sys.stderr)
+        return 1
+    paths_file = None
+    try:
+        fd, paths_file = tempfile.mkstemp(prefix=".song-download-paths.", dir=str(output_dir), text=True)
+        os.close(fd)
+    except OSError as exc:
+        emit(f"Error: could not prepare download path tracking: {exc}", "red", sys.stderr)
+        return 1
+    downloaded_template = styled("Downloaded: %(title)s", "green")
+    command = [
+        "yt-dlp", "-x", "--audio-format", "mp3", "--embed-thumbnail",
+        "--convert-thumbnails", "png", "--no-keep-video", "--embed-metadata",
+        "--parse-metadata", "%(title)s:%(title)s",
+        "--replace-in-metadata", "title", r"\s*\[[^\]]*\]", "",
+        "--ppa", "EmbedThumbnail+ffmpeg_o:-c:v png -vf crop=in_h:in_h",
+        "--no-overwrites", "--quiet", "--progress",
+        "--print", f"after_move:{downloaded_template}",
+        "--print-to-file", "after_move:filepath", paths_file,
+        "-o", str(output_dir / "%(title)s.%(ext)s"), url,
+    ]
+    try:
+        emit(f"Starting download: {url}", "blue", sys.stderr)
+        result = subprocess.run(command, check=False)
+        if result.returncode:
+            return result.returncode
+        with open(paths_file, encoding="utf-8") as path_stream:
+            downloaded = [line.strip() for line in path_stream
+                          if line.strip() and Path(line.strip()).is_file()]
+        if downloaded:
+            for path in downloaded:
+                ensure_album_artist(path)
+            emit(f"Downloaded {len(downloaded)} file(s). Tidying filenames...", "green", sys.stderr)
+            return cmd_rename(downloaded) or 0
+        emit("Download complete.", "green", sys.stderr)
+        return 0
+    except OSError as exc:
+        emit(f"Error: {exc}", "red", sys.stderr)
+        return 1
+    finally:
+        try:
+            os.unlink(paths_file)
+        except OSError:
+            pass
 
 
 def cmd_replace_meta(args):
@@ -230,6 +359,7 @@ def cmd_replace_meta(args):
             emit("Error: ffmpeg could not build the replacement file. The original destination was left unchanged.", "red", sys.stderr)
             return 1
         os.replace(result_path, metadata_source)
+        ensure_album_artist(metadata_source)
         emit(f"Done: updated {metadata_source}", "green", sys.stderr)
         return 0
     except OSError as exc:
@@ -246,8 +376,10 @@ SUBCOMMANDS = {
     "diff": cmd_diff,
     "match": cmd_match,
     "rename": cmd_rename,
+    "fix-album-artist": cmd_fix_album_artist,
     "sample-rates": cmd_sample_rates,
     "replace-meta": cmd_replace_meta,
+    "download": cmd_download,
 }
 
 
@@ -260,7 +392,11 @@ def main():
         print_help()
         sys.exit(2)
 
-    result = SUBCOMMANDS[sys.argv[1]](sys.argv[2:])
+    try:
+        result = SUBCOMMANDS[sys.argv[1]](sys.argv[2:])
+    except KeyboardInterrupt:
+        emit("\nInterrupted. Stopping here.", "yellow", sys.stderr)
+        sys.exit(130)
     if isinstance(result, int):
         sys.exit(result)
 

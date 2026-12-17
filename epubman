@@ -82,7 +82,10 @@ def strip_epub(epub_path, verbose=False, dry_run=False):
     for info in infos:
         name = info.filename
         data = contents[name]
-        if os.path.basename(name).lower() == "oceanofpdf.com" and "oceanofpdf.com" not in opf_text:
+        if (
+            os.path.basename(name).lower() == "oceanofpdf.com"
+            and "oceanofpdf.com" not in opf_text
+        ):
             removed_entries.append(name)
             if verbose:
                 print(f"    removed stray entry: {name}")
@@ -110,8 +113,14 @@ def strip_epub(epub_path, verbose=False, dry_run=False):
     try:
         with zipfile.ZipFile(temporary, "w") as destination:
             for info in new_infos:
-                compression = zipfile.ZIP_STORED if info.filename == "mimetype" else info.compress_type
-                destination.writestr(info, new_contents[info.filename], compress_type=compression)
+                compression = (
+                    zipfile.ZIP_STORED
+                    if info.filename == "mimetype"
+                    else info.compress_type
+                )
+                destination.writestr(
+                    info, new_contents[info.filename], compress_type=compression
+                )
 
         valid = True
         try:
@@ -155,13 +164,19 @@ def run_strip(args):
         if args.verbose:
             print(color(f"\n{path}", Colors.BOLD + Colors.BLUE))
         try:
-            content_count, stray_count, valid = strip_epub(path, args.verbose, args.dry_run)
+            content_count, stray_count, valid = strip_epub(
+                path, args.verbose, args.dry_run
+            )
         except Exception as error:
             status("FAIL", f"{path}: {error}", Colors.RED)
             failed = True
             continue
         if not valid:
-            status("FAIL", f"{path}: validation failed; left unchanged ({path})", Colors.RED)
+            status(
+                "FAIL",
+                f"{path}: validation failed; left unchanged ({path})",
+                Colors.RED,
+            )
             failed = True
         elif content_count == 0 and stray_count == 0:
             status("OK", f"{path}: already clean", Colors.GREEN)
@@ -214,7 +229,7 @@ def run_series(args):
 
         print(f"\n  {color('Series:', Colors.DIM)} {series}")
         print(f"  {color('Index: ', Colors.DIM)} {index}")
-        if not confirm(f"Apply changes to {book.name}?"):
+        if not args.yes and not confirm(f"Apply changes to {book.name}?"):
             status("SKIP", f"Left {book.name} unchanged.", Colors.YELLOW)
             continue
 
@@ -238,11 +253,15 @@ def run_series(args):
 def run_optimize(args):
     root = Path(args.directory)
     if not root.is_dir():
-        print(f"{color('[FAIL]', Colors.RED)} Directory does not exist: {root}", file=sys.stderr)
+        print(
+            f"{color('[FAIL]', Colors.RED)} Directory does not exist: {root}",
+            file=sys.stderr,
+        )
         return 1
 
     books = sorted(
-        path for path in root.rglob("*")
+        path
+        for path in root.rglob("*")
         if path.is_file() and path.suffix.lower() in {".epub", ".epub3"}
     )
     if not books:
@@ -252,7 +271,7 @@ def run_optimize(args):
     heading("EPUB Optimizer", f"{len(books)} EPUB(s) found in {root}")
     if args.dry_run:
         status("PLAN", "Dry run - no files will be modified.", Colors.YELLOW)
-    elif not confirm(f"Polish all {len(books)} EPUBs?"):
+    elif not args.yes and not confirm(f"Polish all {len(books)} EPUBs?"):
         status("SKIP", "Cancelled.", Colors.YELLOW)
         return 0
 
@@ -263,7 +282,11 @@ def run_optimize(args):
             print(f"  {color(f'{number:3d}/{len(books)}', Colors.DIM)}  {relative}")
             continue
         if not args.quiet:
-            print(f"  {color(f'{number:3d}/{len(books)}', Colors.DIM)}  {relative} ... ", end="", flush=True)
+            print(
+                f"  {color(f'{number:3d}/{len(books)}', Colors.DIM)}  {relative} ... ",
+                end="",
+                flush=True,
+            )
         try:
             result = subprocess.run(
                 ["ebook-polish", "-UdH", str(book)],
@@ -287,29 +310,42 @@ def run_optimize(args):
         print()
         heading("Optimization Complete")
         print(f"  {color('Processed:', Colors.DIM)} {len(books)}")
-        print(f"  {color('Succeeded:', Colors.DIM)} {color(str(success), Colors.GREEN)}")
-        print(f"  {color('Failed:   ', Colors.DIM)} {color(str(failed), Colors.RED if failed else Colors.GREEN)}")
+        print(
+            f"  {color('Succeeded:', Colors.DIM)} {color(str(success), Colors.GREEN)}"
+        )
+        print(
+            f"  {color('Failed:   ', Colors.DIM)} {color(str(failed), Colors.RED if failed else Colors.GREEN)}"
+        )
     return 1 if failed else 0
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="epubman", description="Manage EPUB contents and metadata.")
+    parser = argparse.ArgumentParser(
+        prog="epubman", description="Manage EPUB contents and metadata."
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     strip = subparsers.add_parser("strip", help="Strip OceanOfPDF.com watermarks.")
-    strip.add_argument("paths", nargs="*", help="EPUB files or one directory to search recursively.")
+    strip.add_argument(
+        "paths", nargs="*", help="EPUB files or one directory to search recursively."
+    )
     strip.add_argument("-v", "--verbose", action="store_true")
     strip.add_argument("--dry-run", action="store_true")
+    strip.add_argument("-y", "--yes", action="store_true")
     strip.set_defaults(function=run_strip)
 
-    series = subparsers.add_parser("series", help="Set series metadata for EPUBs in the current directory.")
+    series = subparsers.add_parser(
+        "series", help="Set series metadata for EPUBs in the current directory."
+    )
     series.add_argument("-p", "--persist-series", action="store_true")
+    series.add_argument("-y", "--yes", action="store_true")
     series.set_defaults(function=run_series)
 
     optimize = subparsers.add_parser("optimize", help="Recursively polish EPUB files.")
     optimize.add_argument("directory", nargs="?", default=".")
     optimize.add_argument("-n", "--dry-run", action="store_true")
     optimize.add_argument("-q", "--quiet", action="store_true")
+    optimize.add_argument("-y", "--yes", action="store_true")
     optimize.set_defaults(function=run_optimize)
     return parser
 

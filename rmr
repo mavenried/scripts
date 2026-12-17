@@ -14,5 +14,5 @@ for i in *; do
   gum confirm "Delete $type $i?" || continue
 
   printf "\x1b[31mDeleting: $i\x1b[0m\n"
-  rm -rf -- "$i"
+  /mnt/DATA/scripts/rm-replacement  -- "$i"
 done

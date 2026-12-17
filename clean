@@ -17,7 +17,6 @@ ARTIFACT_DIRS = {
     # C / C++ / CMake
     "cmake-build-debug", "cmake-build-release", "CMakeFiles",
     # C# / .NET / Swift
-    "bin", "obj", ".build",
     # Python
     "__pycache__", ".pytest_cache", ".venv", "venv", ".tox",
     ".mypy_cache", ".ruff_cache",

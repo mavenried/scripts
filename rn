@@ -58,6 +58,7 @@ def clean_name(args):
                 count=1,
                 flags=re.IGNORECASE,
             )
+            file_name = re.sub(r"\s*\([^)]*\)", "", file_name)
             file_name = re.sub(r"_\-_.*$", "", file_name)
             file_name = file_name.replace("_", " ")
             new_name = strip_spaces_name(f"{file_name}{ext}")

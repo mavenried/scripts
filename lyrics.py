@@ -5,11 +5,11 @@ import urllib.request
 from bs4 import BeautifulSoup
 
 song, singers = [i.strip() for i in sys.stdin.read().strip().split(" by ")]
-singers = singers.split("/")
-song = "".join([i.lower() for i in song if not i.isspace()])
+singers = singers.split(",")
+song = "".join([i.lower() for i in song if i.isalnum()])
 for i, singer in enumerate(singers):
     try:
-        singer = "".join([i.lower() for i in singer if not i.isspace()])
+        singer = "".join([i.lower() for i in singer if i.isalnum()])
         url = "https://www.azlyrics.com/lyrics/" + singer + "/" + song + ".html"
 
         raw = urllib.request.urlopen(url)
@@ -26,4 +26,5 @@ for i, singer in enumerate(singers):
     except:
         continue
 else:
-    print("No results :(")
+    print("No results on AZLyrics.")
+    print(f"Searched for {url}")
