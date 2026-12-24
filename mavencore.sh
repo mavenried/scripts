@@ -3,6 +3,7 @@
 # List of packages to install
 packages=(
   "bat"
+  "bc"
   "brightnessctl"
   "clang"
   "cliphist"
