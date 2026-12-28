@@ -1,4 +1,131 @@
-#! /bin/zsh
-echo "Initiating download for \"$@\"."
-systemd-inhibit ani -d "$@" -r 1-100
+#! /bin/bash
+YELLOW='\x1b[33m'
+BLUE='\x1b[35m'
+RESET='\x1b[0m'
 
+jobs=4
+ranges=()
+args=()
+while (($#)); do
+  case "$1" in
+  -j)
+    if (($# < 2)); then
+      printf 'anid: -j requires a positive job count\n' >&2
+      exit 2
+    fi
+    jobs=$2
+    shift 2
+    ;;
+  -r)
+    if (($# < 2)); then
+      printf 'anid: -r requires an episode or range (for example 4 or 4-*)\n' >&2
+      exit 2
+    fi
+    ranges+=("$2")
+    shift 2
+    ;;
+  *)
+    args+=("$1")
+    shift
+    ;;
+  esac
+done
+
+if [[ ! $jobs =~ ^[1-9][0-9]{0,2}$ ]] || ((jobs > 100)); then
+  printf 'anid: -j must be between 1 and 100\n' >&2
+  exit 2
+fi
+
+if ((${#ranges[@]} == 0)); then
+  ranges=('*-*')
+fi
+
+range_starts=()
+range_ends=()
+for range in "${ranges[@]}"; do
+  if [[ $range =~ ^([1-9][0-9]{0,17})$ ]]; then
+    range_start=${BASH_REMATCH[1]}
+    range_end=$range_start
+  elif [[ $range =~ ^(\*|[1-9][0-9]{0,17})-(\*|[1-9][0-9]{0,17})$ ]]; then
+    range_start=${BASH_REMATCH[1]}
+    range_end=${BASH_REMATCH[2]}
+    if [[ $range_start == '*' ]]; then
+      range_start=1
+    fi
+  else
+    printf 'anid: -r must be an episode or range like 4, 4-* or *-*\n' >&2
+    exit 2
+  fi
+
+  if [[ $range_end != '*' ]] && ((range_start > range_end)); then
+    printf 'anid: -r range must be ordered and use positive episode numbers\n' >&2
+    exit 2
+  fi
+  range_starts+=("$range_start")
+  range_ends+=("$range_end")
+done
+
+printf "${YELLOW}anid::query:${BLUE} %s${RESET}\n" "${args[*]}"
+
+interrupt_downloads() {
+  trap '' INT TERM
+  local pid
+  for pid in $(jobs -pr); do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  wait
+  exit 130
+}
+
+trap interrupt_downloads INT TERM
+
+active=0
+failed=0
+declare -A seen=()
+for range_index in "${!range_starts[@]}"; do
+  range_start=${range_starts[range_index]}
+  range_end=${range_ends[range_index]}
+  i=$range_start
+  while [[ $range_end == '*' ]] || ((i <= range_end)); do
+    ((failed)) && break 2
+    if [[ ${seen[$i]+present} ]]; then
+      ((i += 1))
+      continue
+    fi
+
+    seen[$i]=1
+    printf "${YELLOW}anid::info:${RESET} started ${BLUE}%s${RESET} ep ${YELLOW}%s${RESET}\n" "${args[*]}" "$i"
+    setsid bash -c '
+      episode=$1
+      media=$2
+      shift 2
+      systemd-inhibit ani -d "$@" -r "$episode" -S 1 >/dev/null 2>&1
+      status=$?
+      if ((status == 0)); then
+        message=downloaded
+      else
+        message=failed
+      fi
+      printf "\033[33manid::info:\033[0m %s \033[35m%s\033[0m ep \033[33m%s\033[0m\n" "$message" "$media" "$episode"
+      exit "$status"
+    ' anid "$i" "${args[*]}" "${args[@]}" &
+    ((active += 1))
+
+    if ((active == jobs)); then
+      if ! wait -n; then
+        failed=1
+      fi
+      ((active -= 1))
+    fi
+    ((i += 1))
+  done
+done
+
+while ((active > 0)); do
+  if ! wait -n; then
+    failed=1
+  fi
+  ((active -= 1))
+done
+
+exit 0
