@@ -1,16 +1,19 @@
 #! /bin/bash
 YELLOW='\x1b[33m'
 BLUE='\x1b[35m'
+RED='\x1b[31m'
 RESET='\x1b[0m'
 
 jobs=4
 ranges=()
 args=()
+selection=1
+
 while (($#)); do
   case "$1" in
   -j)
     if (($# < 2)); then
-      printf 'anid: -j requires a positive job count\n' >&2
+      printf "${RED}anid::error:${RESET} -j requires a positive job count\n" >&2
       exit 2
     fi
     jobs=$2
@@ -18,10 +21,18 @@ while (($#)); do
     ;;
   -r)
     if (($# < 2)); then
-      printf 'anid: -r requires an episode or range (for example 4 or 4-*)\n' >&2
+      printf "${RED}anid::error:${RESET} -r requires an episode or range (for example 4 or 4-*)\n" >&2
       exit 2
     fi
     ranges+=("$2")
+    shift 2
+    ;;
+  -S)
+    if (($# < 2)); then
+      printf "${RED}anid::error:${RESET} -S requires a positive selection number\n" >&2
+      exit 2
+    fi
+    selection=$2
     shift 2
     ;;
   *)
@@ -31,8 +42,8 @@ while (($#)); do
   esac
 done
 
-if [[ ! $jobs =~ ^[1-9][0-9]{0,2}$ ]] || ((jobs > 100)); then
-  printf 'anid: -j must be between 1 and 100\n' >&2
+if [[ ! $jobs =~ ^[1-9][0-9]{0,2}$ ]] || ((jobs > $(nproc))); then
+  printf "${RED}anid::error:${RESET} -j must be between 1 and $(nproc)\n" >&2
   exit 2
 fi
 
@@ -53,12 +64,12 @@ for range in "${ranges[@]}"; do
       range_start=1
     fi
   else
-    printf 'anid: -r must be an episode or range like 4, 4-* or *-*\n' >&2
+    printf "${RED}anid::error:${RESET} -r must be an episode or range like 4, 4-* or *-*\n" >&2
     exit 2
   fi
 
   if [[ $range_end != '*' ]] && ((range_start > range_end)); then
-    printf 'anid: -r range must be ordered and use positive episode numbers\n' >&2
+    printf "${RED}anid::error:${RESET} -r range must be ordered and use positive episode numbers\n" >&2
     exit 2
   fi
   range_starts+=("$range_start")
@@ -98,8 +109,9 @@ for range_index in "${!range_starts[@]}"; do
     setsid bash -c '
       episode=$1
       media=$2
-      shift 2
-      systemd-inhibit ani -d "$@" -r "$episode" -S 1 >/dev/null 2>&1
+      selection=$3
+      shift 3
+      systemd-inhibit ani -d "$@" -r "$episode" -S "$selection" >/dev/null 2>&1
       status=$?
       if ((status == 0)); then
         message=downloaded
@@ -108,7 +120,7 @@ for range_index in "${!range_starts[@]}"; do
       fi
       printf "\033[33manid::info:\033[0m %s \033[35m%s\033[0m ep \033[33m%s\033[0m\n" "$message" "$media" "$episode"
       exit "$status"
-    ' anid "$i" "${args[*]}" "${args[@]}" &
+    ' anid "$i" "${args[*]}" $selection "${args[@]}" &
     ((active += 1))
 
     if ((active == jobs)); then
