@@ -4,7 +4,7 @@ function run() {
   if [[ "$XDG_CURRENT_DESKTOP" == "niri" ]]; then
     niri msg action spawn -- "$@"
   elif [[ "$XDG_CURRENT_DESKTOP" == "Hyprland" ]]; then
-    hyprctl dispatch exec "$@"
+    hyprctl dispatch "hl.dsp.exec_cmd(\"$@\")"
   fi
 }
 
