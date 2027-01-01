@@ -119,7 +119,7 @@ gruv_vars=(
 
 black_vars=(
   "starship-palette=mavenblack"
-  "nvim-colorscheme=gruvbox"
+  "nvim-colorscheme=mavenblack"
   "hyprlock-hour-color=59cd90"
   "hyprlock-minutes-color=ba8baf"
   "hyprlock-battery-color=7cafc2"

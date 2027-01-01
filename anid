@@ -9,6 +9,11 @@ ranges=()
 args=()
 selection=1
 
+if [[ $@ == "" ]]; then
+  printf "${RED}anid::error:${RESET} no query term provided\n" >&2
+  exit 2
+fi
+
 while (($#)); do
   case "$1" in
   -j)
